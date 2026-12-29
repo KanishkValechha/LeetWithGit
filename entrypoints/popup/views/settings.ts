@@ -143,12 +143,13 @@ export function settingsView(
   }
 
   function saveChanges(): Promise<void> {
-    saves = saves.then(verifyAndSave);
+    saves = saves.catch(() => {}).then(verifyAndSave);
     return saves;
   }
 
   async function verifyAndSave(): Promise<void> {
     if (closed) return;
+    feedback.replaceChildren();
     const branch = branchInput.value.trim() || 'main';
     if (!REPOSITORY_PATTERN.test(repo)) return show('Use the owner/repository format.', 'error');
 

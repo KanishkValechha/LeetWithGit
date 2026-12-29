@@ -20,8 +20,11 @@ export function githubLoginPanel({ label, variant, onAuthorized }: LoginPanelOpt
   let shown: string | undefined;
   // The attempt started from this panel, until it is cancelled.
   let attempt: string | null = null;
+  let cancelled = false;
 
   function render(login: GitHubLogin | null): void {
+    // An approval can reach the popup just after the user cancelled it.
+    if (cancelled && login) return;
     // Each poll rewrites a pending sign-in, but only a new code changes what is visible.
     const key = login?.status === 'pending' ? login.userCode : login?.status === 'starting' ? 'starting' : JSON.stringify(login);
     if (key === shown) return;
@@ -48,6 +51,7 @@ export function githubLoginPanel({ label, variant, onAuthorized }: LoginPanelOpt
     const id = crypto.randomUUID();
     const starting: GitHubLogin = { status: 'starting', id };
     attempt = id;
+    cancelled = false;
     render(starting);
     try {
       if (!(await access)) throw new Error('Allow access to github.com to sign in.');
@@ -65,6 +69,7 @@ export function githubLoginPanel({ label, variant, onAuthorized }: LoginPanelOpt
 
   function cancel(): void {
     attempt = null;
+    cancelled = true;
     // Nothing is stored yet while the permission prompt is open, so do not wait for a change to redraw.
     render(null);
     void setGitHubLogin(null);
@@ -76,7 +81,11 @@ export function githubLoginPanel({ label, variant, onAuthorized }: LoginPanelOpt
 
   // Views have no unmount hook, so a panel that left the page stops listening at the next change.
   const unwatch = githubLogin.watch((login) => (panel.isConnected ? render(login) : unwatch()));
-  void githubLogin.getValue().then(render);
+  void githubLogin.getValue().then((login) => {
+    render(login);
+    // The popup may have closed before its request was sent. Asking twice is harmless: only the first code is kept.
+    if (login?.status === 'starting') sendMessage({ type: 'start-github-login', id: login.id }).catch(() => {});
+  });
   return panel;
 }
 
