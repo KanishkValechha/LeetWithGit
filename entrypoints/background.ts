@@ -4,7 +4,7 @@ import { REPOSITORY_PATTERN } from '@/lib/constants';
 import { dailyQuestionResponseSchema } from '@/lib/schemas/leetcode';
 import { runtimeMessageSchema } from '@/lib/schemas/messages';
 import { setBadge, type BadgeState } from '@/lib/api/badge';
-import { currentGitHubAuth } from '@/lib/api/auth';
+import { clearConnection, loadConnection } from '@/lib/api/auth';
 import { migrateLegacyToken } from '@/lib/api/auth-storage';
 import { uploadSolution } from '@/lib/api/github';
 import {
@@ -15,13 +15,11 @@ import {
 } from '@/lib/api/github-login';
 import {
   activeUpload,
-  branchName,
   dailyQuestion,
   lastSyncStatus,
   pendingSubmissions,
   recentSolutions,
   recentSubmissionKeys,
-  repoName,
 } from '@/lib/api/storage';
 import type { DailyQuestion } from '@/lib/types/leetcode';
 import type { RuntimeMessage } from '@/lib/types/messages';
@@ -123,9 +121,11 @@ function handleMessage(message: RuntimeMessage, sender: Browser.runtime.MessageS
       return retryNow();
     case 'start-github-login':
       // Answers once the code is ready; waiting for the user to approve it can take minutes.
-      return startGitHubLogin().then(() => void finishGitHubLogin());
+      return startGitHubLogin(message.id).then(() => void finishGitHubLogin());
     case 'refresh-github-auth':
-      return currentGitHubAuth().then(() => {});
+      return loadConnection().then(() => {});
+    case 'disconnect':
+      return clearConnection();
   }
 }
 
@@ -399,11 +399,7 @@ function notify(title: string, message: string, openUrl?: string): void {
 }
 
 async function upload(payload: Submission): Promise<string> {
-  const [auth, repo, branch] = await Promise.all([
-    currentGitHubAuth(),
-    repoName.getValue(),
-    branchName.getValue(),
-  ]);
+  const { auth, repo, branch } = await loadConnection();
   if (!auth || !repo) throw new Error('Open extension settings and connect a GitHub repository.');
   if (!REPOSITORY_PATTERN.test(repo)) throw new Error('Repository must use the OWNER/REPOSITORY format.');
   return uploadSolution(auth.token, repo, branch || 'main', payload);

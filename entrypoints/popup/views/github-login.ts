@@ -1,4 +1,5 @@
 import { browser } from 'wxt/browser';
+import { setGitHubLogin } from '@/lib/api/auth';
 import { githubLogin } from '@/lib/api/auth-storage';
 import { sendMessage } from '@/lib/api/messages';
 import type { GitHubLogin, OAuthAuth, PendingLogin } from '@/lib/types/auth';
@@ -17,6 +18,8 @@ interface LoginPanelOptions {
 export function githubLoginPanel({ label, variant, onAuthorized }: LoginPanelOptions): HTMLElement {
   const panel = h('div', { class: 'login' });
   let shown: string | undefined;
+  // The attempt started from this panel, until it is cancelled.
+  let attempt: string | null = null;
 
   function render(login: GitHubLogin | null): void {
     // Each poll rewrites a pending sign-in, but only a new code changes what is visible.
@@ -24,10 +27,10 @@ export function githubLoginPanel({ label, variant, onAuthorized }: LoginPanelOpt
     if (key === shown) return;
     shown = key;
 
-    if (login?.status === 'pending') panel.replaceChildren(...codeCard(login));
-    else if (login?.status === 'starting') panel.replaceChildren(busyButton('Contacting GitHub'), cancelRow());
+    if (login?.status === 'pending') panel.replaceChildren(...codeCard(login, cancel));
+    else if (login?.status === 'starting') panel.replaceChildren(busyButton('Contacting GitHub'), cancelRow(cancel));
     else if (login?.status === 'authorized') {
-      panel.replaceChildren(busyButton('Signed in'));
+      panel.replaceChildren(busyButton('Loading account'));
       onAuthorized(login.auth);
     } else {
       panel.replaceChildren(signInButton(), ...(login ? [h('p', { class: 'field-error', role: 'alert' }, login.message)] : []));
@@ -42,13 +45,29 @@ export function githubLoginPanel({ label, variant, onAuthorized }: LoginPanelOpt
     // Asked first, while the click still counts as a user gesture. Firefox does not grant hosts that an
     // update adds; where access is already granted this resolves without a prompt.
     const access = browser.permissions.request({ origins: ['https://github.com/*'] });
-    render({ status: 'starting', id: '' });
+    const id = crypto.randomUUID();
+    const starting: GitHubLogin = { status: 'starting', id };
+    attempt = id;
+    render(starting);
     try {
       if (!(await access)) throw new Error('Allow access to github.com to sign in.');
-      await sendMessage({ type: 'start-github-login' });
+      // The user may have cancelled or chosen a token while the prompt was open.
+      if (attempt !== id || !panel.isConnected) return;
+      await setGitHubLogin(starting);
+      await sendMessage({ type: 'start-github-login', id });
     } catch (error: unknown) {
-      render({ status: 'failed', message: errorMessage(error) });
+      if (attempt !== id) return;
+      const failed: GitHubLogin = { status: 'failed', message: errorMessage(error) };
+      render(failed);
+      await setGitHubLogin(failed, (current) => current?.status === 'starting' && current.id === id);
     }
+  }
+
+  function cancel(): void {
+    attempt = null;
+    // Nothing is stored yet while the permission prompt is open, so do not wait for a change to redraw.
+    render(null);
+    void setGitHubLogin(null);
   }
 
   function busyButton(text: string): HTMLElement {
@@ -61,11 +80,7 @@ export function githubLoginPanel({ label, variant, onAuthorized }: LoginPanelOpt
   return panel;
 }
 
-export async function cancelGitHubLogin(): Promise<void> {
-  await githubLogin.setValue(null);
-}
-
-function codeCard(login: PendingLogin): HTMLElement[] {
+function codeCard(login: PendingLogin, cancel: () => void): HTMLElement[] {
   const hint = h('p', { class: 'field-hint' }, 'Enter this code on GitHub, then open LeetWithGit again.');
 
   async function copyAndOpen(): Promise<void> {
@@ -82,15 +97,15 @@ function codeCard(login: PendingLogin): HTMLElement[] {
       'Copy code and open GitHub',
       icon('external', 'icon-sm'),
     ),
-    cancelRow(h('span', { class: 'spinner sm' }), 'Waiting for approval'),
+    cancelRow(cancel, h('span', { class: 'spinner sm' }), 'Waiting for approval'),
   ];
 }
 
-function cancelRow(...status: (Node | string)[]): HTMLElement {
+function cancelRow(cancel: () => void, ...status: (Node | string)[]): HTMLElement {
   return h(
     'div',
     { class: 'login-status' },
     ...status,
-    h('button', { type: 'button', class: 'link', onclick: () => void cancelGitHubLogin() }, 'Cancel'),
+    h('button', { type: 'button', class: 'link', onclick: cancel }, 'Cancel'),
   );
 }

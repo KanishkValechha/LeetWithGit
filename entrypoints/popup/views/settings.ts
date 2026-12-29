@@ -1,15 +1,13 @@
 import { browser } from 'wxt/browser';
 import { GITHUB_CLIENT_ID, NEW_TOKEN_URL, REPOSITORY_PATTERN } from '@/lib/constants';
-import { requestGitHubAuth, saveGitHubAuth } from '@/lib/api/auth';
+import { requestGitHubAuth, saveConnection, setGitHubLogin } from '@/lib/api/auth';
 import { fetchViewer, GitHubError, listWritableRepositories, verifyRepository } from '@/lib/api/github';
 import { sendMessage } from '@/lib/api/messages';
-import { githubLogin } from '@/lib/api/auth-storage';
-import { branchName, repoName } from '@/lib/api/storage';
 import type { GitHubAuth, OAuthAuth } from '@/lib/types/auth';
 import { errorMessage, maskToken } from '@/lib/utils/helpers';
 import { h } from '../dom';
 import { icon } from '../icons';
-import { cancelGitHubLogin, githubLoginPanel } from './github-login';
+import { githubLoginPanel } from './github-login';
 import { repositoryPicker } from './repo-picker';
 
 interface Settings {
@@ -29,6 +27,8 @@ export function settingsView(
   let newLogin: OAuthAuth | null = null;
   // Set once the user leaves or disconnects, so a save still being verified is dropped.
   let closed = false;
+  // Saves run one at a time: a sign-in can be approved while another save is being verified.
+  let saves = Promise.resolve();
   const accountField = h('div', { class: 'field' });
   const repoField = h('div');
   const branchInput = textInput('branch', current.branch, 'main');
@@ -68,7 +68,7 @@ export function settingsView(
         { class: 'label-row' },
         h('label', useLogin ? null : { for: 'token' }, useLogin ? 'GitHub account' : 'GitHub token'),
         useLogin
-          ? h('button', { type: 'button', class: 'link', onclick: () => switchTo('token') }, 'Use a token instead')
+          ? h('button', { type: 'button', class: 'link', onclick: () => void switchTo('token') }, 'Use a token instead')
           : h('a', { class: 'link', href: NEW_TOKEN_URL, target: '_blank' }, 'New token', icon('external', 'icon-xs')),
       ),
       ...(connected ? [credentials(connected)] : []),
@@ -79,7 +79,7 @@ export function settingsView(
         : [
             tokenInput,
             ...(GITHUB_CLIENT_ID
-              ? [h('button', { type: 'button', class: 'link', onclick: () => switchTo('login') }, 'Sign in with GitHub instead')]
+              ? [h('button', { type: 'button', class: 'link', onclick: () => void switchTo('login') }, 'Sign in with GitHub instead')]
               : []),
           ]),
     );
@@ -89,11 +89,14 @@ export function settingsView(
     return auth?.type === 'oauth' ? 'Sign in again' : 'Sign in with GitHub';
   }
 
-  function switchTo(method: 'login' | 'token'): void {
+  async function switchTo(method: 'login' | 'token'): Promise<void> {
     newLogin = null;
     tokenInput.value = '';
     feedback.replaceChildren();
-    void cancelGitHubLogin();
+    const cleared = setGitHubLogin(null);
+    // A new sign-in panel would pick the old sign-in up again. Leaving a panel must not wait, as removing
+    // it is what stops a sign-in that has not been stored yet.
+    if (method === 'login') await cleared;
     showAccount(method);
   }
 
@@ -139,7 +142,13 @@ export function settingsView(
     }
   }
 
-  async function saveChanges(): Promise<void> {
+  function saveChanges(): Promise<void> {
+    saves = saves.then(verifyAndSave);
+    return saves;
+  }
+
+  async function verifyAndSave(): Promise<void> {
+    if (closed) return;
     const branch = branchInput.value.trim() || 'main';
     if (!REPOSITORY_PATTERN.test(repo)) return show('Use the owner/repository format.', 'error');
 
@@ -156,16 +165,10 @@ export function settingsView(
         const viewer = await fetchViewer(changed.token).catch(() => null);
         changed = { ...changed, login: viewer?.login ?? null };
       }
-      if (closed) return;
-      // Written together, so disconnecting from here on clears all of it. Unchanged credentials are
-      // left alone: the background may have refreshed them since they were read.
-      await Promise.all([
-        changed && saveGitHubAuth(changed),
-        repoName.setValue(repo),
-        branchName.setValue(branch),
-        changed && cancelGitHubLogin(),
-      ]);
+      // Unchanged credentials are left alone: the background may have refreshed them since they were read.
+      if (!(await saveConnection({ auth: changed, repo, branch }, () => !closed))) return;
       if (changed) {
+        await setGitHubLogin(null);
         auth = changed;
         newLogin = null;
         tokenInput.value = '';
@@ -177,7 +180,7 @@ export function settingsView(
       if (closed) return;
       if (changed?.type === 'oauth' && error instanceof GitHubError && error.status === 401) {
         newLogin = null;
-        await githubLogin.setValue({ status: 'failed', message: 'This sign-in is no longer valid. Sign in again.' });
+        await setGitHubLogin({ status: 'failed', message: 'This sign-in is no longer valid. Sign in again.' });
         showAccount('login');
       } else {
         show(errorMessage(error), 'error');
@@ -195,13 +198,18 @@ export function settingsView(
 
   async function disconnect(): Promise<void> {
     closed = true;
-    await Promise.all([saveGitHubAuth(null), repoName.setValue(''), cancelGitHubLogin()]);
-    onDisconnected();
+    try {
+      await sendMessage({ type: 'disconnect' });
+      onDisconnected();
+    } catch (error: unknown) {
+      closed = false;
+      show(errorMessage(error), 'error');
+    }
   }
 
   async function goBack(): Promise<void> {
     closed = true;
-    await cancelGitHubLogin();
+    await setGitHubLogin(null);
     onBack();
   }
 

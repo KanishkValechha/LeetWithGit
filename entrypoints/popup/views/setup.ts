@@ -1,15 +1,13 @@
 import { GITHUB_CLIENT_ID, NEW_TOKEN_URL, REPOSITORY_PATTERN } from '@/lib/constants';
-import { saveGitHubAuth } from '@/lib/api/auth';
+import { saveConnection, setGitHubLogin } from '@/lib/api/auth';
 import { fetchViewer, GitHubError, listWritableRepositories, verifyRepository } from '@/lib/api/github';
 import { sendMessage } from '@/lib/api/messages';
-import { githubLogin } from '@/lib/api/auth-storage';
-import { branchName, repoName } from '@/lib/api/storage';
 import type { GitHubAuth } from '@/lib/types/auth';
 import type { Viewer } from '@/lib/types/github';
 import { errorMessage } from '@/lib/utils/helpers';
 import { h } from '../dom';
 import { icon } from '../icons';
-import { cancelGitHubLogin, githubLoginPanel } from './github-login';
+import { githubLoginPanel } from './github-login';
 import { repositoryPicker } from './repo-picker';
 
 interface SetupState {
@@ -65,17 +63,16 @@ export function setupView({ onConnected }: { onConnected: () => void }): HTMLEle
   }
 
   function loginStep(): HTMLElement {
-    const { auth, error } = state;
     return h(
       'div',
       { class: 'step' },
-      // The sign-in was approved, but loading the account failed; it need not be approved again.
-      auth && error
+      // The sign-in was approved, but loading the account failed. A new panel picks the approved one up again.
+      state.error
         ? h(
             'div',
             { class: 'login' },
-            h('button', { type: 'button', class: 'button primary', onclick: () => void retryLogin(auth) }, icon('retry'), 'Try again'),
-            h('p', { class: 'field-error', role: 'alert' }, error),
+            h('button', { type: 'button', class: 'button primary', onclick: () => update({ error: '' }) }, icon('retry'), 'Try again'),
+            h('p', { class: 'field-error', role: 'alert' }, state.error),
           )
         : githubLoginPanel({
             label: 'Sign in with GitHub',
@@ -84,15 +81,18 @@ export function setupView({ onConnected }: { onConnected: () => void }): HTMLEle
           }),
       h(
         'button',
-        { type: 'button', class: 'link switch', onclick: () => switchTo('token') },
+        { type: 'button', class: 'link switch', onclick: () => void switchTo('token') },
         'Use a personal access token instead',
       ),
     );
   }
 
-  function switchTo(step: 'login' | 'token'): void {
+  async function switchTo(step: 'login' | 'token'): Promise<void> {
     attempt += 1;
-    void cancelGitHubLogin();
+    const cleared = setGitHubLogin(null);
+    // A new sign-in panel would pick the old sign-in up again. Leaving a panel must not wait, as removing
+    // it is what stops a sign-in that has not been stored yet.
+    if (step === 'login') await cleared;
     update({ step, token: '', auth: null, error: '' });
   }
 
@@ -104,18 +104,12 @@ export function setupView({ onConnected }: { onConnected: () => void }): HTMLEle
       if (attempt !== current) return;
       if (error instanceof GitHubError && error.status === 401) {
         // Replace the stored sign-in first, or the new panel would pick the rejected one up again.
-        await githubLogin.setValue({ status: 'failed', message: 'This sign-in is no longer valid. Sign in again.' });
-        update({ auth: null, error: '' });
+        await setGitHubLogin({ status: 'failed', message: 'This sign-in is no longer valid. Sign in again.' });
+        render();
       } else {
-        update({ auth, error: errorMessage(error) });
+        update({ error: errorMessage(error) });
       }
     }
-  }
-
-  async function retryLogin(auth: GitHubAuth): Promise<void> {
-    update({ busy: true });
-    await continueWithLogin(auth);
-    update({ busy: false });
   }
 
   function tokenStep(): HTMLElement {
@@ -151,7 +145,7 @@ export function setupView({ onConnected }: { onConnected: () => void }): HTMLEle
       ),
       submitButton(state.busy ? 'Checking' : 'Continue'),
       GITHUB_CLIENT_ID &&
-        h('button', { type: 'button', class: 'link switch', onclick: () => switchTo('login') }, 'Sign in with GitHub instead'),
+        h('button', { type: 'button', class: 'link switch', onclick: () => void switchTo('login') }, 'Sign in with GitHub instead'),
     );
   }
 
@@ -213,7 +207,7 @@ export function setupView({ onConnected }: { onConnected: () => void }): HTMLEle
           h('span', { class: 'mono' }, `@${state.viewer.login}`),
           h(
             'button',
-            { type: 'button', class: 'link', onclick: () => switchTo(state.auth?.type === 'oauth' ? 'login' : 'token') },
+            { type: 'button', class: 'link', onclick: () => void switchTo(state.auth?.type === 'oauth' ? 'login' : 'token') },
             'Change',
           ),
         ),
@@ -251,8 +245,8 @@ export function setupView({ onConnected }: { onConnected: () => void }): HTMLEle
     update({ busy: true, error: '' });
     try {
       await verifyRepository(auth.token, state.repo, branch);
-      await saveGitHubAuth(auth);
-      await Promise.all([repoName.setValue(state.repo), branchName.setValue(branch), githubLogin.setValue(null)]);
+      await saveConnection({ auth, repo: state.repo, branch });
+      await setGitHubLogin(null);
       sendMessage({ type: 'retry-now' }).catch(() => {});
       onConnected();
     } catch (error: unknown) {

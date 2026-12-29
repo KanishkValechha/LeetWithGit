@@ -1,8 +1,9 @@
 import { browser } from 'wxt/browser';
 import type { GitHubLogin, PendingLogin } from '../types/auth';
 import { errorMessage } from '../utils/helpers';
-import { exchangeDeviceCode, OAuthError, requestDeviceCode } from './oauth';
+import { setGitHubLogin } from './auth';
 import { githubLogin } from './auth-storage';
+import { exchangeDeviceCode, OAuthError, requestDeviceCode } from './oauth';
 
 export const GITHUB_LOGIN_ALARM = 'poll-github-login';
 // GitHub asks clients to add this to the polling interval after a slow_down response.
@@ -11,14 +12,10 @@ const SLOW_DOWN_MS = 5000;
 let polling = false;
 
 // Runs in the background: the popup closes as soon as the user switches to GitHub to enter the code.
-export async function startGitHubLogin(): Promise<void> {
-  const id = crypto.randomUUID();
-  await githubLogin.setValue({ status: 'starting', id });
+// The popup stores the `starting` state with this ID before asking, and clears it to cancel.
+export async function startGitHubLogin(id: string): Promise<void> {
   const login = await requestDeviceCode().catch((error: unknown) => failed(errorMessage(error)));
-  // The user may have cancelled in the meantime, and even started again.
-  const current = await githubLogin.getValue();
-  if (current?.status !== 'starting' || current.id !== id) return;
-  await githubLogin.setValue(login);
+  if (!(await setGitHubLogin(login, (current) => current?.status === 'starting' && current.id === id))) return;
   // Resumes polling if the browser suspends the background script.
   if (login.status === 'pending') await browser.alarms.create(GITHUB_LOGIN_ALARM, { periodInMinutes: 0.5 });
 }
@@ -37,12 +34,11 @@ export async function pollGitHubLogin(): Promise<boolean> {
       if (wait > 0) {
         await new Promise((resolve) => setTimeout(resolve, wait));
         // Read again, in case the sign-in was cancelled or restarted while waiting.
-        if (!(await isCurrent(login))) continue;
+        if (!isSame(login, await githubLogin.getValue())) continue;
       }
       const next = await pollOnce(login);
-      if (!(await isCurrent(login))) continue;
-      await githubLogin.setValue(next);
-      authorized = next.status === 'authorized';
+      const moved = await setGitHubLogin(next, (current) => isSame(login, current));
+      authorized = moved && next.status === 'authorized';
     }
   } finally {
     polling = false;
@@ -53,8 +49,7 @@ export async function stopLoginAlarmWhenDone(): Promise<void> {
   if ((await githubLogin.getValue())?.status !== 'pending') await browser.alarms.clear(GITHUB_LOGIN_ALARM);
 }
 
-async function isCurrent(login: PendingLogin): Promise<boolean> {
-  const current = await githubLogin.getValue();
+function isSame(login: PendingLogin, current: GitHubLogin | null): boolean {
   return current?.status === 'pending' && current.deviceCode === login.deviceCode;
 }
 
