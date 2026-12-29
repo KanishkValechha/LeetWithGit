@@ -60,9 +60,13 @@ export default defineBackground(() => {
     const message = runtimeMessageSchema.safeParse(raw);
     if (!message.success) return false;
 
-    handleMessage(message.data, sender)
-      .catch((error: unknown) => console.error('LeetWithGit could not handle a message:', error))
-      .finally(() => sendResponse());
+    handleMessage(message.data, sender).then(
+      () => sendResponse(),
+      (error: unknown) => {
+        console.error('LeetWithGit could not handle a message:', error);
+        sendResponse(errorMessage(error));
+      },
+    );
     return true;
   });
 
@@ -120,6 +124,8 @@ function handleMessage(message: RuntimeMessage, sender: Browser.runtime.MessageS
     case 'start-github-login':
       // Answers once the code is ready; waiting for the user to approve it can take minutes.
       return startGitHubLogin().then(() => void finishGitHubLogin());
+    case 'refresh-github-auth':
+      return currentGitHubAuth().then(() => {});
   }
 }
 

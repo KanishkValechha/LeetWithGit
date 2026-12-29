@@ -9,7 +9,7 @@ export interface OAuthAuth {
   // Null when GitHub issued a token that does not expire.
   refreshToken: string | null;
   expiresAt: number | null;
-  // The GitHub username, or null when it could not be loaded.
+  // The GitHub username, or null while it is unknown.
   login: string | null;
 }
 
@@ -29,7 +29,8 @@ export interface PendingLogin {
 // A sign-in in progress. An authorized one replaces the saved credentials only once the popup has
 // checked that it can write to the repository.
 export type GitHubLogin =
-  | { status: 'starting' }
+  // The ID tells attempts apart when one is cancelled and another started.
+  | { status: 'starting'; id: string }
   | PendingLogin
   | { status: 'authorized'; auth: OAuthAuth }
   | { status: 'failed'; message: string };

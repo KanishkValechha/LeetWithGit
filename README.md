@@ -20,7 +20,7 @@ Firefox 128 or newer (or a Firefox-based browser such as Zen) is required.
 2. Open `about:debugging#/runtime/this-firefox` and select **Load Temporary Add-on**.
 3. Choose `.output/firefox-mv3/manifest.json`.
 
-Temporary add-ons are removed when the browser restarts. If submissions are not saved, check that `leetcode.com`, `github.com` and `api.github.com` are allowed under the add-on's **Permissions** tab in `about:addons`.
+Temporary add-ons are removed when the browser restarts. If signing in fails or submissions are not saved, check that `leetcode.com`, `github.com` and `api.github.com` are allowed under the add-on's **Permissions** tab in `about:addons`.
 
 ## Develop
 

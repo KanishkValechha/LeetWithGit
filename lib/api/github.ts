@@ -6,6 +6,7 @@ import { toBase64 } from '../utils/helpers';
 import { buildFileContent, buildFileName } from '../utils/solution-file';
 
 const REPOSITORIES_PER_PAGE = 100;
+const READ_TIMEOUT_MS = 15_000;
 
 export class GitHubError extends Error {
   constructor(
@@ -30,6 +31,8 @@ export async function githubRequest(
       'X-GitHub-Api-Version': '2022-11-28',
     },
     body: body ? JSON.stringify(body) : null,
+    // Writes are left to finish: GitHub may have applied one whose response is late.
+    signal: method === 'GET' ? AbortSignal.timeout(READ_TIMEOUT_MS) : null,
   });
   const data: unknown = await response.json().catch(() => null);
   if (!response.ok) throw new GitHubError(response.status, describeFailure(response.status, data));

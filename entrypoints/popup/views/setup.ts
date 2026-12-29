@@ -1,6 +1,6 @@
 import { GITHUB_CLIENT_ID, NEW_TOKEN_URL, REPOSITORY_PATTERN } from '@/lib/constants';
 import { saveGitHubAuth } from '@/lib/api/auth';
-import { fetchViewer, listWritableRepositories, verifyRepository } from '@/lib/api/github';
+import { fetchViewer, GitHubError, listWritableRepositories, verifyRepository } from '@/lib/api/github';
 import { sendMessage } from '@/lib/api/messages';
 import { githubLogin } from '@/lib/api/auth-storage';
 import { branchName, repoName } from '@/lib/api/storage';
@@ -39,6 +39,8 @@ export function setupView({ onConnected }: { onConnected: () => void }): HTMLEle
   };
   // Kept outside state so loaded pages and the filter survive re-renders.
   let picker: HTMLElement | null = null;
+  // Counts attempts to connect, so a slow one cannot act after the user moved on.
+  let attempt = 0;
   const body = h('div', { class: 'setup-body' });
   const hero = h(
     'div',
@@ -58,13 +60,28 @@ export function setupView({ onConnected }: { onConnected: () => void }): HTMLEle
     hero.classList.toggle('compact', state.step === 'repository');
     const steps = { login: loginStep, token: tokenStep, repository: repositoryStep };
     body.replaceChildren(stepper(state.step), steps[state.step]());
+    // Nothing may change while a request is checking what was entered.
+    body.inert = state.busy;
   }
 
   function loginStep(): HTMLElement {
+    const { auth, error } = state;
     return h(
       'div',
       { class: 'step' },
-      githubLoginPanel({ label: 'Sign in with GitHub', variant: 'primary', onAuthorized: (auth) => void continueWithLogin(auth) }),
+      // The sign-in was approved, but loading the account failed; it need not be approved again.
+      auth && error
+        ? h(
+            'div',
+            { class: 'login' },
+            h('button', { type: 'button', class: 'button primary', onclick: () => void retryLogin(auth) }, icon('retry'), 'Try again'),
+            h('p', { class: 'field-error', role: 'alert' }, error),
+          )
+        : githubLoginPanel({
+            label: 'Sign in with GitHub',
+            variant: 'primary',
+            onAuthorized: (authorized) => void continueWithLogin(authorized),
+          }),
       h(
         'button',
         { type: 'button', class: 'link switch', onclick: () => switchTo('token') },
@@ -74,16 +91,31 @@ export function setupView({ onConnected }: { onConnected: () => void }): HTMLEle
   }
 
   function switchTo(step: 'login' | 'token'): void {
+    attempt += 1;
     void cancelGitHubLogin();
     update({ step, token: '', auth: null, error: '' });
   }
 
   async function continueWithLogin(auth: GitHubAuth): Promise<void> {
+    const current = ++attempt;
     try {
-      await loadRepositories(auth, 'login');
+      await loadRepositories(auth, current);
     } catch (error: unknown) {
-      if (state.step === 'login') await githubLogin.setValue({ status: 'failed', message: errorMessage(error) });
+      if (attempt !== current) return;
+      if (error instanceof GitHubError && error.status === 401) {
+        // Replace the stored sign-in first, or the new panel would pick the rejected one up again.
+        await githubLogin.setValue({ status: 'failed', message: 'This sign-in is no longer valid. Sign in again.' });
+        update({ auth: null, error: '' });
+      } else {
+        update({ auth, error: errorMessage(error) });
+      }
     }
+  }
+
+  async function retryLogin(auth: GitHubAuth): Promise<void> {
+    update({ busy: true });
+    await continueWithLogin(auth);
+    update({ busy: false });
   }
 
   function tokenStep(): HTMLElement {
@@ -127,18 +159,17 @@ export function setupView({ onConnected }: { onConnected: () => void }): HTMLEle
     if (!state.token) return update({ error: 'Paste a token to continue.' });
     update({ busy: true, error: '' });
     try {
-      await loadRepositories({ type: 'token', token: state.token }, 'token');
+      await loadRepositories({ type: 'token', token: state.token }, ++attempt);
     } catch (error: unknown) {
       update({ busy: false, error: errorMessage(error) });
     }
   }
 
-  async function loadRepositories(auth: GitHubAuth, from: SetupState['step']): Promise<void> {
+  async function loadRepositories(auth: GitHubAuth, current: number): Promise<void> {
     const { token } = auth;
     const viewer = await fetchViewer(token);
     const first = await listWritableRepositories(token).catch(() => null);
-    // The user may have switched to the other way of connecting while this loaded.
-    if (state.step !== from) return update({ busy: false });
+    if (attempt !== current) return;
     const [top] = first?.repositories ?? [];
     picker =
       first && (top || first.next)
@@ -151,7 +182,7 @@ export function setupView({ onConnected }: { onConnected: () => void }): HTMLEle
         : null;
     update({
       step: 'repository',
-      auth,
+      auth: auth.type === 'oauth' ? { ...auth, login: viewer.login } : auth,
       viewer,
       repo: top?.full_name ?? '',
       branch: top?.default_branch ?? 'main',

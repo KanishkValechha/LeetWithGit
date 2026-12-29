@@ -1,8 +1,9 @@
 import { browser } from 'wxt/browser';
 import { GITHUB_CLIENT_ID, NEW_TOKEN_URL, REPOSITORY_PATTERN } from '@/lib/constants';
-import { currentGitHubAuth, saveGitHubAuth } from '@/lib/api/auth';
-import { listWritableRepositories, verifyRepository } from '@/lib/api/github';
+import { requestGitHubAuth, saveGitHubAuth } from '@/lib/api/auth';
+import { fetchViewer, GitHubError, listWritableRepositories, verifyRepository } from '@/lib/api/github';
 import { sendMessage } from '@/lib/api/messages';
+import { githubLogin } from '@/lib/api/auth-storage';
 import { branchName, repoName } from '@/lib/api/storage';
 import type { GitHubAuth, OAuthAuth } from '@/lib/types/auth';
 import { errorMessage, maskToken } from '@/lib/utils/helpers';
@@ -26,6 +27,8 @@ export function settingsView(
   let { auth, repo } = current;
   // Signed in, but not saved until the repository is verified with the new account.
   let newLogin: OAuthAuth | null = null;
+  // Set once the user leaves or disconnects, so a save still being verified is dropped.
+  let closed = false;
   const accountField = h('div', { class: 'field' });
   const repoField = h('div');
   const branchInput = textInput('branch', current.branch, 'main');
@@ -112,7 +115,7 @@ export function settingsView(
     feedback.replaceChildren();
     repoField.replaceChildren(h('div', { class: 'repo-current dim' }, h('span', { class: 'spinner sm' }), 'Loading repositories'));
     try {
-      const access = replacement() ?? (await currentGitHubAuth());
+      const access = replacement() ?? (await requestGitHubAuth());
       if (!access) throw new Error('Connect GitHub first.');
       const { token } = access;
       const first = await listWritableRepositories(token);
@@ -142,37 +145,62 @@ export function settingsView(
 
     save.setAttribute('disabled', '');
     save.replaceChildren(h('span', { class: 'spinner' }), 'Verifying');
+    // What is saved must be exactly what was verified.
+    setLocked(true);
+    let changed = replacement();
     try {
-      const changed = replacement();
-      const access = changed ?? (await currentGitHubAuth());
+      const access = changed ?? (await requestGitHubAuth());
       if (!access) throw new Error('Connect GitHub first.');
       await verifyRepository(access.token, repo, branch);
-      // Saved credentials are left alone: the background may have refreshed them since they were read.
+      if (changed?.type === 'oauth') {
+        const viewer = await fetchViewer(changed.token).catch(() => null);
+        changed = { ...changed, login: viewer?.login ?? null };
+      }
+      if (closed) return;
+      // Written together, so disconnecting from here on clears all of it. Unchanged credentials are
+      // left alone: the background may have refreshed them since they were read.
+      await Promise.all([
+        changed && saveGitHubAuth(changed),
+        repoName.setValue(repo),
+        branchName.setValue(branch),
+        changed && cancelGitHubLogin(),
+      ]);
       if (changed) {
-        await saveGitHubAuth(changed);
         auth = changed;
         newLogin = null;
         tokenInput.value = '';
-        await cancelGitHubLogin();
         showAccount(methodFor(changed));
       }
-      await Promise.all([repoName.setValue(repo), branchName.setValue(branch)]);
       sendMessage({ type: 'retry-now' }).catch(() => {});
       show('Connected and saved', 'success');
     } catch (error: unknown) {
-      show(errorMessage(error), 'error');
+      if (closed) return;
+      if (changed?.type === 'oauth' && error instanceof GitHubError && error.status === 401) {
+        newLogin = null;
+        await githubLogin.setValue({ status: 'failed', message: 'This sign-in is no longer valid. Sign in again.' });
+        showAccount('login');
+      } else {
+        show(errorMessage(error), 'error');
+      }
     } finally {
+      setLocked(false);
       save.removeAttribute('disabled');
       save.replaceChildren('Save changes');
     }
   }
 
+  function setLocked(locked: boolean): void {
+    for (const element of [repoField, branchInput, accountField]) element.inert = locked;
+  }
+
   async function disconnect(): Promise<void> {
+    closed = true;
     await Promise.all([saveGitHubAuth(null), repoName.setValue(''), cancelGitHubLogin()]);
     onDisconnected();
   }
 
   async function goBack(): Promise<void> {
+    closed = true;
     await cancelGitHubLogin();
     onBack();
   }

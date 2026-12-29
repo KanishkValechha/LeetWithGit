@@ -1,7 +1,6 @@
 import { browser } from 'wxt/browser';
 import type { GitHubLogin, PendingLogin } from '../types/auth';
 import { errorMessage } from '../utils/helpers';
-import { fetchViewer } from './github';
 import { exchangeDeviceCode, OAuthError, requestDeviceCode } from './oauth';
 import { githubLogin } from './auth-storage';
 
@@ -13,10 +12,12 @@ let polling = false;
 
 // Runs in the background: the popup closes as soon as the user switches to GitHub to enter the code.
 export async function startGitHubLogin(): Promise<void> {
-  await githubLogin.setValue({ status: 'starting' });
+  const id = crypto.randomUUID();
+  await githubLogin.setValue({ status: 'starting', id });
   const login = await requestDeviceCode().catch((error: unknown) => failed(errorMessage(error)));
-  // The user may have cancelled in the meantime.
-  if ((await githubLogin.getValue())?.status !== 'starting') return;
+  // The user may have cancelled in the meantime, and even started again.
+  const current = await githubLogin.getValue();
+  if (current?.status !== 'starting' || current.id !== id) return;
   await githubLogin.setValue(login);
   // Resumes polling if the browser suspends the background script.
   if (login.status === 'pending') await browser.alarms.create(GITHUB_LOGIN_ALARM, { periodInMinutes: 0.5 });
@@ -61,9 +62,7 @@ async function pollOnce(login: PendingLogin): Promise<GitHubLogin> {
   if (Date.now() >= login.expiresAt) return failed('The code expired. Sign in again to get a new one.');
   let { intervalMs } = login;
   try {
-    const auth = await exchangeDeviceCode(login.deviceCode);
-    const viewer = await fetchViewer(auth.token).catch(() => null);
-    return { status: 'authorized', auth: { ...auth, login: viewer?.login ?? null } };
+    return { status: 'authorized', auth: await exchangeDeviceCode(login.deviceCode) };
   } catch (error: unknown) {
     // Anything but an answer from GitHub, such as being offline, is worth another try until the code expires.
     if (error instanceof OAuthError && error.code !== 'authorization_pending') {

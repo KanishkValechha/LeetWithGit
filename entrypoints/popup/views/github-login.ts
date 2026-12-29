@@ -20,7 +20,7 @@ export function githubLoginPanel({ label, variant, onAuthorized }: LoginPanelOpt
 
   function render(login: GitHubLogin | null): void {
     // Each poll rewrites a pending sign-in, but only a new code changes what is visible.
-    const key = login?.status === 'pending' ? login.userCode : JSON.stringify(login);
+    const key = login?.status === 'pending' ? login.userCode : login?.status === 'starting' ? 'starting' : JSON.stringify(login);
     if (key === shown) return;
     shown = key;
 
@@ -35,14 +35,20 @@ export function githubLoginPanel({ label, variant, onAuthorized }: LoginPanelOpt
   }
 
   function signInButton(): HTMLElement {
-    return h('button', { type: 'button', class: `button ${variant}`, onclick: signIn }, icon('github'), label);
+    return h('button', { type: 'button', class: `button ${variant}`, onclick: () => void signIn() }, icon('github'), label);
   }
 
-  function signIn(): void {
-    render({ status: 'starting' });
-    sendMessage({ type: 'start-github-login' }).catch((error: unknown) => {
+  async function signIn(): Promise<void> {
+    // Asked first, while the click still counts as a user gesture. Firefox does not grant hosts that an
+    // update adds; where access is already granted this resolves without a prompt.
+    const access = browser.permissions.request({ origins: ['https://github.com/*'] });
+    render({ status: 'starting', id: '' });
+    try {
+      if (!(await access)) throw new Error('Allow access to github.com to sign in.');
+      await sendMessage({ type: 'start-github-login' });
+    } catch (error: unknown) {
       render({ status: 'failed', message: errorMessage(error) });
-    });
+    }
   }
 
   function busyButton(text: string): HTMLElement {

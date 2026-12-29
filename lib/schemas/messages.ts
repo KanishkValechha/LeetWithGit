@@ -5,4 +5,5 @@ export const runtimeMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('queue-submission'), payload: submissionSchema }),
   z.object({ type: z.literal('retry-now') }),
   z.object({ type: z.literal('start-github-login') }),
+  z.object({ type: z.literal('refresh-github-auth') }),
 ]);
