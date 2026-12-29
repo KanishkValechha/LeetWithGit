@@ -7,7 +7,7 @@ export default defineConfig({
     name: 'LeetWithGit',
     description: 'Automatically push successful LeetCode solutions to GitHub',
     permissions: ['storage', 'notifications', 'alarms', 'scripting'],
-    host_permissions: ['https://leetcode.com/*', 'https://api.github.com/*'],
+    host_permissions: ['https://leetcode.com/*', 'https://api.github.com/*', 'https://github.com/*'],
     ...(browser === 'firefox' && {
       browser_specific_settings: {
         // 128 is the first Firefox with `world: "MAIN"` content scripts.

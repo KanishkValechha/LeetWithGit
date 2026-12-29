@@ -20,7 +20,7 @@ Firefox 128 or newer (or a Firefox-based browser such as Zen) is required.
 2. Open `about:debugging#/runtime/this-firefox` and select **Load Temporary Add-on**.
 3. Choose `.output/firefox-mv3/manifest.json`.
 
-Temporary add-ons are removed when the browser restarts. If submissions are not saved, check that `leetcode.com` and `api.github.com` are allowed under the add-on's **Permissions** tab in `about:addons`.
+Temporary add-ons are removed when the browser restarts. If submissions are not saved, check that `leetcode.com`, `github.com` and `api.github.com` are allowed under the add-on's **Permissions** tab in `about:addons`.
 
 ## Develop
 
@@ -48,23 +48,38 @@ export default defineWebExtConfig({
 - `lib/` holds code shared between entrypoints: Zod schemas for submissions and runtime messages, typed storage items, and the GitHub client.
 - The version comes from `package.json`.
 
+### GitHub sign-in
+
+**Sign in with GitHub** uses the OAuth app whose client ID is `GITHUB_CLIENT_ID` in `lib/constants.ts`. The ID is public. The extension uses GitHub's device flow, so it needs no client secret; do not add one.
+
+To use your own app in a fork, create an [OAuth app](https://github.com/settings/applications/new) with **Enable Device Flow** turned on and replace the client ID. If it is empty, the popup offers only personal access tokens.
+
 ## Configure GitHub sync
 
 1. Create a repository for your LeetCode solutions, or use an existing repository. The selected branch must already exist.
-2. Create a GitHub fine-grained personal access token. Limit it to the repository that will receive solutions and grant **Contents: Read and write**. The token is used by this extension to check repository access and write solution files.
-3. Open the extension popup, paste the token and select **Continue**.
-4. Pick the repository from the list (or type `OWNER/REPOSITORY` if the token cannot list repositories) and check the branch.
-5. Select **Connect repository**. It checks token access, repository access, branch existence and push permission before saving. The token is stored in this browser's local extension storage. Repository and branch preferences use Chrome sync storage.
+2. Open the extension popup and select **Sign in with GitHub**. Select **Copy code and open GitHub**, paste the code there and approve access, then open the popup again.
+3. Pick the repository from the list and check the branch.
+4. Select **Connect repository**. It checks access to the repository, branch existence and push permission before saving. Your GitHub credentials are stored in this browser's local extension storage. Repository and branch preferences use Chrome sync storage.
 
-When LeetCode marks a submission accepted, the extension saves it under `leetcode/` in your repository. Temporary network or GitHub errors are queued and retried automatically. The popup shows upload progress while a solution is being committed, queued uploads with a **Retry now** button, your solved counts from LeetCode and your five most recently saved solutions. The toolbar badge shows ↑ while uploading, ✓ after a save and the number of queued uploads while they wait to retry. Repository, branch and token can be changed under the popup's settings.
+Signing in grants the `repo` scope, which covers all repositories you can access, because GitHub OAuth apps cannot be limited to one repository. To limit access, use a token instead.
+
+### Use a personal access token instead
+
+1. Create a GitHub fine-grained personal access token. Limit it to the repository that will receive solutions and grant **Contents: Read and write**.
+2. In the popup, select **Use a personal access token instead**, paste the token and select **Continue**.
+3. Pick the repository as above, or type `OWNER/REPOSITORY` if the token cannot list repositories.
+
+A token saved by an earlier version keeps working. You can switch between a token and GitHub sign-in at any time in the popup's settings.
+
+When LeetCode marks a submission accepted, the extension saves it under `leetcode/` in your repository. Temporary network or GitHub errors are queued and retried automatically. The popup shows upload progress while a solution is being committed, queued uploads with a **Retry now** button, your solved counts from LeetCode and your five most recently saved solutions. The toolbar badge shows ↑ while uploading, ✓ after a save and the number of queued uploads while they wait to retry. Repository, branch and GitHub account can be changed under the popup's settings.
 
 ## Privacy and permissions
 
 - The extension reads the LeetCode submission request and accepted result on `leetcode.com` to capture the solution and identify the problem.
 - It checks repository/branch access and sends the solution and problem metadata to the repository configured in the popup.
 - While you are signed in on `leetcode.com`, it reads your username and solved counts from LeetCode to show them in the popup. They are kept in local extension storage.
-- Your GitHub token is stored in local extension storage and is not copied into Chrome sync settings.
-- The extension needs LeetCode page access, GitHub API access, storage, notifications, alarms for queued retries, and scripting to reconnect LeetCode tabs that were open during an install or update.
+- Your GitHub sign-in or token is stored in local extension storage and is not copied into Chrome sync settings. Disconnecting removes it from the browser; to revoke a sign-in as well, use [Authorized OAuth Apps](https://github.com/settings/applications) on GitHub.
+- The extension needs LeetCode page access, GitHub sign-in and API access, storage, notifications, alarms for queued retries, and scripting to reconnect LeetCode tabs that were open during an install or update.
 
 ## Known overwrite behavior
 
@@ -78,11 +93,12 @@ Every push to `main` and every pull request type-checks the code and builds the 
 
 | Permission | Purpose |
 | --- | --- |
-| `storage` | Save the token locally and sync repository/branch preferences |
+| `storage` | Save the GitHub credentials locally and sync repository/branch preferences |
 | `notifications` | Report successful uploads and queued failures |
-| `alarms` | Retry queued uploads while the service worker is suspended |
+| `alarms` | Retry queued uploads and finish a GitHub sign-in while the service worker is suspended |
 | `scripting` | Reconnect LeetCode tabs that were already open when the extension was installed or updated |
 | `leetcode.com` host access | Observe LeetCode submissions and retrieve problem details and your solved counts |
+| `github.com` host access | Sign in with GitHub |
 | `api.github.com` host access | Check configuration and upload solution files |
 
 ## License

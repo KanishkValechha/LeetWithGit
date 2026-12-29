@@ -1,24 +1,32 @@
 import { browser } from 'wxt/browser';
-import { NEW_TOKEN_URL, REPOSITORY_PATTERN } from '@/lib/constants';
+import { GITHUB_CLIENT_ID, NEW_TOKEN_URL, REPOSITORY_PATTERN } from '@/lib/constants';
+import { currentGitHubAuth, saveGitHubAuth } from '@/lib/api/auth';
 import { listWritableRepositories, verifyRepository } from '@/lib/api/github';
 import { sendMessage } from '@/lib/api/messages';
-import { branchName, githubToken, repoName } from '@/lib/api/storage';
+import { branchName, repoName } from '@/lib/api/storage';
+import type { GitHubAuth, OAuthAuth } from '@/lib/types/auth';
 import { errorMessage, maskToken } from '@/lib/utils/helpers';
 import { h } from '../dom';
 import { icon } from '../icons';
+import { cancelGitHubLogin, githubLoginPanel } from './github-login';
 import { repositoryPicker } from './repo-picker';
 
 interface Settings {
-  token: string | null;
+  auth: GitHubAuth | null;
   repo: string;
   branch: string;
+  // Whether a sign-in was started from here before the popup closed.
+  signingIn: boolean;
 }
 
 export function settingsView(
   current: Settings,
   { onBack, onDisconnected }: { onBack: () => void; onDisconnected: () => void },
 ): HTMLElement {
-  let repo = current.repo;
+  let { auth, repo } = current;
+  // Signed in, but not saved until the repository is verified with the new account.
+  let newLogin: OAuthAuth | null = null;
+  const accountField = h('div', { class: 'field' });
   const repoField = h('div');
   const branchInput = textInput('branch', current.branch, 'main');
   const tokenInput = h('input', {
@@ -48,15 +56,67 @@ export function settingsView(
     );
   }
 
-  // Lists what the token can write to, so nobody has to remember OWNER/REPOSITORY.
+  function showAccount(method: 'login' | 'token'): void {
+    const useLogin = method === 'login' && GITHUB_CLIENT_ID !== '';
+    const connected = newLogin ?? auth;
+    accountField.replaceChildren(
+      h(
+        'div',
+        { class: 'label-row' },
+        h('label', useLogin ? null : { for: 'token' }, useLogin ? 'GitHub account' : 'GitHub token'),
+        useLogin
+          ? h('button', { type: 'button', class: 'link', onclick: () => switchTo('token') }, 'Use a token instead')
+          : h('a', { class: 'link', href: NEW_TOKEN_URL, target: '_blank' }, 'New token', icon('external', 'icon-xs')),
+      ),
+      ...(connected ? [credentials(connected)] : []),
+      ...(useLogin
+        ? newLogin
+          ? []
+          : [githubLoginPanel({ label: loginLabel(), variant: 'secondary', onAuthorized: (login) => void useNewLogin(login) })]
+        : [
+            tokenInput,
+            ...(GITHUB_CLIENT_ID
+              ? [h('button', { type: 'button', class: 'link', onclick: () => switchTo('login') }, 'Sign in with GitHub instead')]
+              : []),
+          ]),
+    );
+  }
+
+  function loginLabel(): string {
+    return auth?.type === 'oauth' ? 'Sign in again' : 'Sign in with GitHub';
+  }
+
+  function switchTo(method: 'login' | 'token'): void {
+    newLogin = null;
+    tokenInput.value = '';
+    feedback.replaceChildren();
+    void cancelGitHubLogin();
+    showAccount(method);
+  }
+
+  // If the new account cannot write to the repository, the user can still pick another one and save.
+  async function useNewLogin(login: OAuthAuth): Promise<void> {
+    newLogin = login;
+    showAccount('login');
+    await saveChanges();
+  }
+
+  // Credentials entered here but not saved yet.
+  function replacement(): GitHubAuth | null {
+    const token = tokenInput.value.trim();
+    return token ? { type: 'token', token } : newLogin;
+  }
+
+  // Lists what the account or token can write to, so nobody has to remember OWNER/REPOSITORY.
   async function chooseRepo(): Promise<void> {
-    const token = tokenInput.value.trim() || current.token;
-    if (!token) return show('Add a GitHub token.', 'error');
     feedback.replaceChildren();
     repoField.replaceChildren(h('div', { class: 'repo-current dim' }, h('span', { class: 'spinner sm' }), 'Loading repositories'));
     try {
+      const access = replacement() ?? (await currentGitHubAuth());
+      if (!access) throw new Error('Connect GitHub first.');
+      const { token } = access;
       const first = await listWritableRepositories(token);
-      if (!first.repositories.length && !first.next) throw new Error('This token cannot write to any repository.');
+      if (!first.repositories.length && !first.next) throw new Error('No repository here can be written to.');
       repoField.replaceChildren(
         repositoryPicker({
           first,
@@ -76,21 +136,28 @@ export function settingsView(
     }
   }
 
-  async function submit(event: Event): Promise<void> {
-    event.preventDefault();
+  async function saveChanges(): Promise<void> {
     const branch = branchInput.value.trim() || 'main';
-    const token = tokenInput.value.trim() || current.token;
     if (!REPOSITORY_PATTERN.test(repo)) return show('Use the owner/repository format.', 'error');
-    if (!token) return show('Add a GitHub token.', 'error');
 
     save.setAttribute('disabled', '');
     save.replaceChildren(h('span', { class: 'spinner' }), 'Verifying');
     try {
-      await verifyRepository(token, repo, branch);
-      await Promise.all([githubToken.setValue(token), repoName.setValue(repo), branchName.setValue(branch)]);
-      current.token = token;
-      tokenInput.value = '';
-      sendMessage({ type: 'process-queue' }).catch(() => {});
+      const changed = replacement();
+      const access = changed ?? (await currentGitHubAuth());
+      if (!access) throw new Error('Connect GitHub first.');
+      await verifyRepository(access.token, repo, branch);
+      // Saved credentials are left alone: the background may have refreshed them since they were read.
+      if (changed) {
+        await saveGitHubAuth(changed);
+        auth = changed;
+        newLogin = null;
+        tokenInput.value = '';
+        await cancelGitHubLogin();
+        showAccount(methodFor(changed));
+      }
+      await Promise.all([repoName.setValue(repo), branchName.setValue(branch)]);
+      sendMessage({ type: 'retry-now' }).catch(() => {});
       show('Connected and saved', 'success');
     } catch (error: unknown) {
       show(errorMessage(error), 'error');
@@ -101,11 +168,17 @@ export function settingsView(
   }
 
   async function disconnect(): Promise<void> {
-    await Promise.all([githubToken.removeValue(), repoName.setValue('')]);
+    await Promise.all([saveGitHubAuth(null), repoName.setValue(''), cancelGitHubLogin()]);
     onDisconnected();
   }
 
+  async function goBack(): Promise<void> {
+    await cancelGitHubLogin();
+    onBack();
+  }
+
   showRepo();
+  showAccount(current.signingIn ? 'login' : methodFor(auth));
   return h(
     'div',
     { class: 'screen settings' },
@@ -114,7 +187,7 @@ export function settingsView(
       { class: 'bar' },
       h(
         'button',
-        { class: 'icon-button', type: 'button', 'aria-label': 'Back', onclick: onBack },
+        { class: 'icon-button', type: 'button', 'aria-label': 'Back', onclick: () => void goBack() },
         icon('back'),
       ),
       h('span', { class: 'bar-title' }, 'Settings'),
@@ -122,28 +195,10 @@ export function settingsView(
     ),
     h(
       'form',
-      { class: 'settings-body stagger', onsubmit: (event: Event) => void submit(event) },
+      { class: 'settings-body stagger', onsubmit: (event: Event) => (event.preventDefault(), void saveChanges()) },
       h('div', { class: 'field' }, h('label', null, 'Repository'), repoField),
       h('div', { class: 'field' }, h('label', { for: 'branch' }, 'Branch'), branchInput),
-      h(
-        'div',
-        { class: 'field' },
-        h(
-          'div',
-          { class: 'label-row' },
-          h('label', { for: 'token' }, 'GitHub token'),
-          h('a', { class: 'link', href: NEW_TOKEN_URL, target: '_blank' }, 'New token', icon('external', 'icon-xs')),
-        ),
-        current.token &&
-          h(
-            'div',
-            { class: 'token-saved' },
-            icon('key', 'icon-xs'),
-            h('span', { class: 'mono' }, maskToken(current.token)),
-            h('span', { class: 'dim' }, 'Stored on this device'),
-          ),
-        tokenInput,
-      ),
+      accountField,
       save,
       feedback,
       h(
@@ -153,6 +208,29 @@ export function settingsView(
         h('button', { type: 'button', class: 'link danger', onclick: () => void disconnect() }, 'Disconnect'),
       ),
     ),
+  );
+}
+
+function methodFor(auth: GitHubAuth | null): 'login' | 'token' {
+  return auth?.type === 'token' ? 'token' : 'login';
+}
+
+function credentials(auth: GitHubAuth): HTMLElement {
+  if (auth.type === 'token') {
+    return h(
+      'div',
+      { class: 'token-saved' },
+      icon('key', 'icon-xs'),
+      h('span', { class: 'mono' }, maskToken(auth.token)),
+      h('span', { class: 'dim' }, 'Stored on this device'),
+    );
+  }
+  return h(
+    'div',
+    { class: 'token-saved' },
+    icon('github', 'icon-sm'),
+    auth.login && h('span', { class: 'mono' }, `@${auth.login}`),
+    h('span', { class: 'dim' }, 'Signed in with GitHub'),
   );
 }
 

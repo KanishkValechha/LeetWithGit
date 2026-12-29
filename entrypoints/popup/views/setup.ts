@@ -1,16 +1,22 @@
-import { NEW_TOKEN_URL, REPOSITORY_PATTERN } from '@/lib/constants';
+import { GITHUB_CLIENT_ID, NEW_TOKEN_URL, REPOSITORY_PATTERN } from '@/lib/constants';
+import { saveGitHubAuth } from '@/lib/api/auth';
 import { fetchViewer, listWritableRepositories, verifyRepository } from '@/lib/api/github';
 import { sendMessage } from '@/lib/api/messages';
-import { branchName, githubToken, repoName } from '@/lib/api/storage';
+import { githubLogin } from '@/lib/api/auth-storage';
+import { branchName, repoName } from '@/lib/api/storage';
+import type { GitHubAuth } from '@/lib/types/auth';
 import type { Viewer } from '@/lib/types/github';
 import { errorMessage } from '@/lib/utils/helpers';
 import { h } from '../dom';
 import { icon } from '../icons';
+import { cancelGitHubLogin, githubLoginPanel } from './github-login';
 import { repositoryPicker } from './repo-picker';
 
 interface SetupState {
-  step: 'token' | 'repository';
+  step: 'login' | 'token' | 'repository';
+  // The personal access token being typed.
   token: string;
+  auth: GitHubAuth | null;
   viewer: Viewer | null;
   repo: string;
   branch: string;
@@ -18,10 +24,13 @@ interface SetupState {
   error: string;
 }
 
+const FIRST_STEP = GITHUB_CLIENT_ID ? 'login' : 'token';
+
 export function setupView({ onConnected }: { onConnected: () => void }): HTMLElement {
   const state: SetupState = {
-    step: 'token',
+    step: FIRST_STEP,
     token: '',
+    auth: null,
     viewer: null,
     repo: '',
     branch: 'main',
@@ -47,7 +56,34 @@ export function setupView({ onConnected }: { onConnected: () => void }): HTMLEle
 
   function render(): void {
     hero.classList.toggle('compact', state.step === 'repository');
-    body.replaceChildren(stepper(state.step), state.step === 'token' ? tokenStep() : repositoryStep());
+    const steps = { login: loginStep, token: tokenStep, repository: repositoryStep };
+    body.replaceChildren(stepper(state.step), steps[state.step]());
+  }
+
+  function loginStep(): HTMLElement {
+    return h(
+      'div',
+      { class: 'step' },
+      githubLoginPanel({ label: 'Sign in with GitHub', variant: 'primary', onAuthorized: (auth) => void continueWithLogin(auth) }),
+      h(
+        'button',
+        { type: 'button', class: 'link switch', onclick: () => switchTo('token') },
+        'Use a personal access token instead',
+      ),
+    );
+  }
+
+  function switchTo(step: 'login' | 'token'): void {
+    void cancelGitHubLogin();
+    update({ step, token: '', auth: null, error: '' });
+  }
+
+  async function continueWithLogin(auth: GitHubAuth): Promise<void> {
+    try {
+      await loadRepositories(auth, 'login');
+    } catch (error: unknown) {
+      if (state.step === 'login') await githubLogin.setValue({ status: 'failed', message: errorMessage(error) });
+    }
   }
 
   function tokenStep(): HTMLElement {
@@ -82,6 +118,8 @@ export function setupView({ onConnected }: { onConnected: () => void }): HTMLEle
           : h('p', { class: 'field-hint' }, 'Fine-grained · ', h('span', { class: 'kbd' }, 'Contents: Read and write')),
       ),
       submitButton(state.busy ? 'Checking' : 'Continue'),
+      GITHUB_CLIENT_ID &&
+        h('button', { type: 'button', class: 'link switch', onclick: () => switchTo('login') }, 'Sign in with GitHub instead'),
     );
   }
 
@@ -89,29 +127,37 @@ export function setupView({ onConnected }: { onConnected: () => void }): HTMLEle
     if (!state.token) return update({ error: 'Paste a token to continue.' });
     update({ busy: true, error: '' });
     try {
-      const { token } = state;
-      const viewer = await fetchViewer(token);
-      const first = await listWritableRepositories(token).catch(() => null);
-      const [top] = first?.repositories ?? [];
-      picker =
-        first && (top || first.next)
-          ? repositoryPicker({
-              first,
-              loadPage: (page) => listWritableRepositories(token, page),
-              selected: top?.full_name ?? '',
-              onSelect: (repository) => update({ repo: repository.full_name, branch: repository.default_branch, error: '' }),
-            })
-          : null;
-      update({
-        step: 'repository',
-        viewer,
-        repo: top?.full_name ?? '',
-        branch: top?.default_branch ?? 'main',
-        busy: false,
-      });
+      await loadRepositories({ type: 'token', token: state.token }, 'token');
     } catch (error: unknown) {
       update({ busy: false, error: errorMessage(error) });
     }
+  }
+
+  async function loadRepositories(auth: GitHubAuth, from: SetupState['step']): Promise<void> {
+    const { token } = auth;
+    const viewer = await fetchViewer(token);
+    const first = await listWritableRepositories(token).catch(() => null);
+    // The user may have switched to the other way of connecting while this loaded.
+    if (state.step !== from) return update({ busy: false });
+    const [top] = first?.repositories ?? [];
+    picker =
+      first && (top || first.next)
+        ? repositoryPicker({
+            first,
+            loadPage: (page) => listWritableRepositories(token, page),
+            selected: top?.full_name ?? '',
+            onSelect: (repository) => update({ repo: repository.full_name, branch: repository.default_branch, error: '' }),
+          })
+        : null;
+    update({
+      step: 'repository',
+      auth,
+      viewer,
+      repo: top?.full_name ?? '',
+      branch: top?.default_branch ?? 'main',
+      busy: false,
+      error: '',
+    });
   }
 
   function repositoryStep(): HTMLElement {
@@ -136,7 +182,7 @@ export function setupView({ onConnected }: { onConnected: () => void }): HTMLEle
           h('span', { class: 'mono' }, `@${state.viewer.login}`),
           h(
             'button',
-            { type: 'button', class: 'link', onclick: () => update({ step: 'token', error: '' }) },
+            { type: 'button', class: 'link', onclick: () => switchTo(state.auth?.type === 'oauth' ? 'login' : 'token') },
             'Change',
           ),
         ),
@@ -167,13 +213,16 @@ export function setupView({ onConnected }: { onConnected: () => void }): HTMLEle
   }
 
   async function connect(): Promise<void> {
+    const { auth } = state;
+    if (!auth) return;
     const branch = state.branch || 'main';
     if (!REPOSITORY_PATTERN.test(state.repo)) return update({ error: 'Use the owner/repository format.' });
     update({ busy: true, error: '' });
     try {
-      await verifyRepository(state.token, state.repo, branch);
-      await Promise.all([githubToken.setValue(state.token), repoName.setValue(state.repo), branchName.setValue(branch)]);
-      sendMessage({ type: 'process-queue' }).catch(() => {});
+      await verifyRepository(auth.token, state.repo, branch);
+      await saveGitHubAuth(auth);
+      await Promise.all([repoName.setValue(state.repo), branchName.setValue(branch), githubLogin.setValue(null)]);
+      sendMessage({ type: 'retry-now' }).catch(() => {});
       onConnected();
     } catch (error: unknown) {
       update({ busy: false, error: errorMessage(error) });
@@ -199,7 +248,7 @@ function stepper(step: SetupState['step']): HTMLElement {
   return h(
     'ol',
     { class: 'stepper' },
-    h('li', { class: done ? 'done' : 'current' }, h('span', { class: 'step-dot' }, done ? icon('check', 'icon-xs') : '1'), 'Token'),
+    h('li', { class: done ? 'done' : 'current' }, h('span', { class: 'step-dot' }, done ? icon('check', 'icon-xs') : '1'), 'GitHub'),
     h('li', { class: 'step-line' + (done ? ' done' : '') }),
     h('li', { class: done ? 'current' : '' }, h('span', { class: 'step-dot' }, '2'), 'Repository'),
   );
