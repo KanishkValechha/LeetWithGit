@@ -238,6 +238,22 @@ label { font-size: 12px; font-weight: 500; color: var(--muted); }
 .stepper .step-line { flex: 1; height: 1px; background: var(--border-strong); }
 .stepper .step-line.done { background: linear-gradient(90deg, var(--accepted), var(--border-strong)); }
 
+.login { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.code-card {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  text-align: center;
+}
+.user-code { font-size: 22px; font-weight: 600; letter-spacing: 0.08em; user-select: all; }
+.login-status { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+.login-status .link { margin-left: auto; }
+.link.switch { justify-self: center; }
+
 .account {
   display: flex;
   align-items: center;

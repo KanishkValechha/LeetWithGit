@@ -3,7 +3,6 @@ import type { DailyQuestion, LeetCodeProfile } from '../types/leetcode';
 import type { QueuedSubmission } from '../types/submission';
 import type { ActiveUpload, SavedSolution, SyncStatus } from '../types/sync';
 
-export const githubToken = storage.defineItem<string>('local:githubToken');
 export const repoName = storage.defineItem<string>('sync:repoName', { fallback: '' });
 export const branchName = storage.defineItem<string>('sync:branchName', { fallback: 'main' });
 export const pendingSubmissions = storage.defineItem<QueuedSubmission[]>('local:pendingSubmissions', { fallback: [] });
@@ -13,13 +12,3 @@ export const activeUpload = storage.defineItem<ActiveUpload | null>('local:activ
 export const recentSolutions = storage.defineItem<SavedSolution[]>('local:recentSolutions', { fallback: [] });
 export const leetCodeProfile = storage.defineItem<LeetCodeProfile | null>('local:leetCodeProfile', { fallback: null });
 export const dailyQuestion = storage.defineItem<DailyQuestion | null>('local:dailyQuestion', { fallback: null });
-
-// Versions before 1.6 stored the token in sync storage.
-const legacySyncedToken = storage.defineItem<string>('sync:githubToken');
-
-export async function migrateLegacyToken(): Promise<void> {
-  const legacyToken = await legacySyncedToken.getValue();
-  if (!legacyToken) return;
-  if (!(await githubToken.getValue())) await githubToken.setValue(legacyToken);
-  await legacySyncedToken.removeValue();
-}

@@ -4,18 +4,22 @@ import { REPOSITORY_PATTERN } from '@/lib/constants';
 import { dailyQuestionResponseSchema } from '@/lib/schemas/leetcode';
 import { runtimeMessageSchema } from '@/lib/schemas/messages';
 import { setBadge, type BadgeState } from '@/lib/api/badge';
+import { clearConnection, loadConnection } from '@/lib/api/auth';
+import { migrateLegacyToken } from '@/lib/api/auth-storage';
 import { uploadSolution } from '@/lib/api/github';
 import {
+  GITHUB_LOGIN_ALARM,
+  pollGitHubLogin,
+  startGitHubLogin,
+  stopLoginAlarmWhenDone,
+} from '@/lib/api/github-login';
+import {
   activeUpload,
-  branchName,
   dailyQuestion,
-  githubToken,
   lastSyncStatus,
-  migrateLegacyToken,
   pendingSubmissions,
   recentSolutions,
   recentSubmissionKeys,
-  repoName,
 } from '@/lib/api/storage';
 import type { DailyQuestion } from '@/lib/types/leetcode';
 import type { RuntimeMessage } from '@/lib/types/messages';
@@ -54,15 +58,20 @@ export default defineBackground(() => {
     const message = runtimeMessageSchema.safeParse(raw);
     if (!message.success) return false;
 
-    handleMessage(message.data, sender)
-      .catch((error: unknown) => console.error('LeetWithGit could not handle a message:', error))
-      .finally(() => sendResponse());
+    handleMessage(message.data, sender).then(
+      () => sendResponse(),
+      (error: unknown) => {
+        console.error('LeetWithGit could not handle a message:', error);
+        sendResponse(errorMessage(error));
+      },
+    );
     return true;
   });
 
   browser.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === RETRY_ALARM) void processQueue();
     if (alarm.name === DAILY_QUESTION_ALARM) void refreshDailyQuestion();
+    if (alarm.name === GITHUB_LOGIN_ALARM) void finishGitHubLogin();
   });
 
   browser.notifications.onClicked.addListener((notificationId) => {
@@ -110,8 +119,22 @@ function handleMessage(message: RuntimeMessage, sender: Browser.runtime.MessageS
       return queueFromLeetCode(message.payload, sender);
     case 'retry-now':
       return retryNow();
-    case 'process-queue':
-      return processQueue();
+    case 'start-github-login':
+      // Answers once the code is ready; waiting for the user to approve it can take minutes.
+      return startGitHubLogin(message.id).then(() => void finishGitHubLogin());
+    case 'refresh-github-auth':
+      return loadConnection().then(() => {});
+    case 'disconnect':
+      return clearConnection();
+  }
+}
+
+async function finishGitHubLogin(): Promise<void> {
+  try {
+    if (await pollGitHubLogin()) notify('Signed in to GitHub', 'Open LeetWithGit to finish connecting.');
+    await stopLoginAlarmWhenDone();
+  } catch (error: unknown) {
+    console.error('LeetWithGit could not finish the GitHub sign-in:', error);
   }
 }
 
@@ -376,12 +399,8 @@ function notify(title: string, message: string, openUrl?: string): void {
 }
 
 async function upload(payload: Submission): Promise<string> {
-  const [token, repo, branch] = await Promise.all([
-    githubToken.getValue(),
-    repoName.getValue(),
-    branchName.getValue(),
-  ]);
-  if (!token || !repo) throw new Error('Open extension settings and save a GitHub token and repository.');
+  const { auth, repo, branch } = await loadConnection();
+  if (!auth || !repo) throw new Error('Open extension settings and connect a GitHub repository.');
   if (!REPOSITORY_PATTERN.test(repo)) throw new Error('Repository must use the OWNER/REPOSITORY format.');
-  return uploadSolution(token, repo, branch || 'main', payload);
+  return uploadSolution(auth.token, repo, branch || 'main', payload);
 }

@@ -6,6 +6,7 @@ import { toBase64 } from '../utils/helpers';
 import { buildFileContent, buildFileName } from '../utils/solution-file';
 
 const REPOSITORIES_PER_PAGE = 100;
+const READ_TIMEOUT_MS = 15_000;
 
 export class GitHubError extends Error {
   constructor(
@@ -30,6 +31,8 @@ export async function githubRequest(
       'X-GitHub-Api-Version': '2022-11-28',
     },
     body: body ? JSON.stringify(body) : null,
+    // Writes are left to finish: GitHub may have applied one whose response is late.
+    signal: method === 'GET' ? AbortSignal.timeout(READ_TIMEOUT_MS) : null,
   });
   const data: unknown = await response.json().catch(() => null);
   if (!response.ok) throw new GitHubError(response.status, describeFailure(response.status, data));
@@ -39,10 +42,12 @@ export async function githubRequest(
 function describeFailure(status: number, data: unknown): string {
   const parsed = errorResponseSchema.safeParse(data);
   const message = parsed.success ? parsed.data.message : `GitHub returned HTTP ${status}.`;
-  if (status === 401) return 'GitHub rejected the token. Check that it is active.';
-  // Rate limits also answer 403, and their message already explains itself.
-  if (status === 403 && !/rate limit/i.test(message)) return 'GitHub denied the request. The token needs Contents: Read and write.';
-  if (status === 404) return 'Repository or branch was not found, or the token cannot access it.';
+  if (status === 401) return 'GitHub rejected the credentials. Sign in again or replace the token in settings.';
+  // Rate limits and organization policies also answer 403, and their messages already explain themselves.
+  if (status === 403 && !/rate limit|OAuth App|SAML/i.test(message)) {
+    return 'GitHub denied the request. LeetWithGit needs write access to the repository contents.';
+  }
+  if (status === 404) return 'Repository or branch was not found, or LeetWithGit cannot access it.';
   return message;
 }
 
@@ -66,7 +71,7 @@ export async function verifyRepository(token: string, repo: string, branch: stri
   const repository = repositorySchema.parse(await githubRequest(token, `/repos/${repo}`));
   await githubRequest(token, `/repos/${repo}/branches/${encodeURIComponent(branch)}`);
   if (repository.permissions?.push === false) {
-    throw new Error('This token can read the repository but cannot write to it.');
+    throw new Error('LeetWithGit can read this repository but cannot write to it.');
   }
 }
 

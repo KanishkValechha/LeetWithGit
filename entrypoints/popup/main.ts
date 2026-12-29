@@ -1,10 +1,10 @@
 import './style.css';
 import { browser } from 'wxt/browser';
+import { githubAuth, githubLogin } from '@/lib/api/auth-storage';
 import {
   activeUpload,
   branchName,
   dailyQuestion,
-  githubToken,
   lastSyncStatus,
   leetCodeProfile,
   pendingSubmissions,
@@ -31,9 +31,11 @@ function mount(view: Node, animate = true): void {
 }
 
 async function start(): Promise<void> {
-  const [token, repo] = await Promise.all([githubToken.getValue(), repoName.getValue()]);
-  if (token && repo) await showHome();
-  else showSetup();
+  const [auth, repo, login] = await Promise.all([githubAuth.getValue(), repoName.getValue(), githubLogin.getValue()]);
+  if (!auth || !repo) showSetup();
+  // Return to a sign-in started from settings; the popup closed when the user switched to GitHub.
+  else if (login) await showSettings();
+  else await showHome();
 }
 
 function showSetup(): void {
@@ -50,10 +52,15 @@ async function showHome(animate = true): Promise<void> {
 
 async function showSettings(): Promise<void> {
   screen = 'settings';
-  const [token, repo, branch] = await Promise.all([githubToken.getValue(), repoName.getValue(), branchName.getValue()]);
+  const [auth, repo, branch, login] = await Promise.all([
+    githubAuth.getValue(),
+    repoName.getValue(),
+    branchName.getValue(),
+    githubLogin.getValue(),
+  ]);
   mount(
     settingsView(
-      { token, repo, branch },
+      { auth, repo, branch, signingIn: login !== null },
       {
         onBack: () => void showHome(),
         onDisconnected: showSetup,
